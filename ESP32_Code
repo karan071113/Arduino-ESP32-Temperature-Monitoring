@@ -1,0 +1,134 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <math.h>
+#include <stdlib.h>
+
+// Wi-Fi details
+const char* ssid = "iPhone 2";
+const char* password = "karan@2002";
+
+// ThingSpeak Write API Key
+const char* apiKey = "E8F0ZYX12I2WJ4HQ";
+
+// UART2 communication
+HardwareSerial ArduinoUART(2);
+
+// Temperature variables
+float temperature = 0;
+bool newTemperature = false;
+
+// Upload interval: 20 seconds
+unsigned long lastUpload = 0;
+const unsigned long uploadInterval = 20000;
+
+void setup() {
+
+  Serial.begin(115200);
+
+  // ESP32 RX2 = GPIO16, TX2 = GPIO17
+  ArduinoUART.begin(9600, SERIAL_8N1, 16, 17);
+  ArduinoUART.setTimeout(100);
+
+  Serial.println("ESP32 Temperature Data Logger");
+
+  // Connect to Wi-Fi
+  WiFi.begin(ssid, password);
+
+  Serial.print("Connecting to WiFi");
+
+  unsigned long startTime = millis();
+
+  while (WiFi.status() != WL_CONNECTED &&
+         millis() - startTime < 15000) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nWiFi Connected!");
+    Serial.print("IP Address: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWiFi connection failed");
+  }
+}
+
+void loop() {
+
+  // Receive temperature from Arduino
+  if (ArduinoUART.available()) {
+
+    String data = ArduinoUART.readStringUntil('\n');
+    data.trim();
+
+    // Accept only a valid numeric temperature
+    char* endPointer;
+    float received = strtof(data.c_str(), &endPointer);
+
+    if (data.length() > 0 &&
+        endPointer != data.c_str() &&
+        *endPointer == '\0' &&
+        isfinite(received) &&
+        received >= -40.0 &&
+        received <= 125.0) {
+
+      temperature = received;
+      newTemperature = true;
+
+      Serial.print("Temperature Received: ");
+      Serial.print(temperature, 2);
+      Serial.println(" C");
+    }
+  }
+
+  // Upload temperature every 20 seconds
+  if (newTemperature &&
+      millis() - lastUpload >= uploadInterval) {
+
+    lastUpload = millis();
+
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("WiFi disconnected. Reconnecting...");
+      WiFi.reconnect();
+      return;
+    }
+
+    WiFiClientSecure client;
+
+    // Prototype only: skips certificate verification
+    client.setInsecure();
+
+    HTTPClient http;
+
+    String url =
+      "https://api.thingspeak.com/update?api_key=" +
+      String(apiKey) +
+      "&field1=" +
+      String(temperature, 2);
+
+    if (http.begin(client, url)) {
+
+      int httpCode = http.GET();
+
+      if (httpCode == 200) {
+
+        String response = http.getString();
+
+        if (response.toInt() > 0) {
+          Serial.println("Temperature uploaded successfully!");
+          newTemperature = false;
+        } else {
+          Serial.println("ThingSpeak rejected the update");
+        }
+
+      } else {
+        Serial.print("HTTP upload failed: ");
+        Serial.println(httpCode);
+      }
+
+      http.end();
+    }
+  }
+}
